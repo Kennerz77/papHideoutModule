@@ -77,6 +77,8 @@ namespace PaPHideoutModule
         public static GameObject MachinePrefab => _prefab != null ? _prefab : _prefab = Load<GameObject>(PrefabName);
 
         /// <summary>Origins camo: blue crystal for metal, its emissive glow, and the metal plating that furniture and attachments get.</summary>
+        /// <summary>The shader that paints camos through the G-buffer (PaPProjector).</summary>
+        public static Shader ProjectedCamoShader => Preloading ? null : Load<Shader>("pap_projected_camo");
         public static Texture2D OriginsCrystal => Preloading ? null : Load<Texture2D>("origins_crystal_c");
         public static Texture2D OriginsCrystalNormal => Preloading ? null : Load<Texture2D>("origins_crystal_n");
         public static Texture2D OriginsCrystalGlow => Preloading ? null : Load<Texture2D>("origins_camo_e");

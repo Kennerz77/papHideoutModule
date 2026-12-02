@@ -32,7 +32,7 @@ namespace PaPHideoutModule
     {
         public const string PluginGuid = "com.kennerz.paphideoutmodule";
         public const string PluginName = "Kenner-PaPHideoutModule"; // Forge rule: "Username-ModName"
-        public const string PluginVersion = "2.2.1";
+        public const string PluginVersion = "2.3.0";
 
         private const string InstanceName = "PaP_Machine (PaPHideoutModule)";
         // Looks and sound only (F12): no weapon bonuses, so it costs (and adds to a gun's price) far less
@@ -193,6 +193,7 @@ namespace PaPHideoutModule
             BindConfig();
             PaPNormalGame.Enable(Config, gameObject);
             PaPCamo.HookRendering();
+            PaPProjector.Hook();
 
             var harmony = new Harmony(PluginGuid);
             PaPPatches.Apply(harmony);

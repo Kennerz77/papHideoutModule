@@ -124,7 +124,8 @@ namespace PaP.Editor
             Texture2D albedo = Tex(chronicles ? "pap_camo_chronicles_c" : "pap_camo_albedo");
             Texture2D spec = Tex(chronicles ? "pap_camo_chronicles_s" : "pap_camo_spec");
             Texture2D glowMap = chronicles ? spec : albedo;
-            float tiling = 0.5f * (chronicles ? 2f : 1f), glow = chronicles ? 0.15f : 0.25f;
+            // -previewTiling: times the camo tiling (to compare sizes; 2026-11-26)
+            float tiling = 0.5f * (chronicles ? 2f : 1f) * float.Parse(Arg("-previewTiling", "1"), System.Globalization.CultureInfo.InvariantCulture), glow = chronicles ? 0.15f : 0.25f;
 
             int painted = 0, plain = 0;
             foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))

@@ -34,7 +34,10 @@ namespace PaPHideoutModule
             }
         }
 
-        public static bool Has(string weaponId) => weaponId != null && Ids.Contains(PaPRegistry.OriginalId(weaponId));
+        public static bool Has(string weaponId) => weaponId != null && (Ids.Contains(PaPRegistry.OriginalId(weaponId)) || Session.Contains(weaponId));
+
+        // Guns upgraded in another mod's Origins machine for this session only (zombies matches): never saved
+        internal static readonly HashSet<string> Session = new HashSet<string>();
 
         /// <summary>The gun came back with a new id (insurance mail): it keeps the machine's camo.</summary>
         public static void Move(string oldId, string newId)

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using EFT;
 using EFT.AssetsManager;
@@ -89,6 +89,14 @@ namespace PaPHideoutModule
                 Models.Remove(go);
                 return;
             }
+            // A camo the gun's owner chose in another mod (SPZombies' mastery and prestige camos): it wears that
+            // instead of plain, and over the upgrade too if they keep it Pack-a-Punched
+            if (CamoProvider != null && item != null && OwnCamo(go, item))
+            {
+                Models[go] = item;
+                return;
+            }
+            UnHue(go);
             if (item != null)
                 Models[go] = item;
             try
@@ -104,6 +112,8 @@ namespace PaPHideoutModule
             // A null item means plain all over (the machine's display gun on its way in, or going back to the pool)
             _custom = item != null ? CustomFor(item) : null;
             Texture2D camo = item != null ? (_custom?.Albedo ?? PaPAssets.CamoAlbedo) : null;
+            // The model's root, for a look that's projected in its space (the classic look on a Standard-shader mod gun)
+            _paintRoot = go.transform;
             try
             {
                 foreach (var (renderer, owner) in Parts(go, item))
@@ -116,6 +126,7 @@ namespace PaPHideoutModule
             finally
             {
                 _custom = null;
+                _paintRoot = null;
             }
         }
 
@@ -152,6 +163,12 @@ namespace PaPHideoutModule
             // (a metallic look with depth, where the game's own shader only takes a spec map)
             public Texture2D SpecGloss, Normal;
             public float Tiling = 1f, Glow = 0.05f;
+            // An animated camo (projected only): drift x, y (tiles a second), hue turns a second, a second layer's strength
+            public Vector4 Anim;
+            // anim's 5th entry: 0 a repeating pattern, 1 one picture over the whole gun (centred), 2 a motif as tall as the gun
+            public int Fit;
+            // Its spec and reflection colours (null: the warm gold the mod guns' own etchings want)
+            public Color? SpecTint, ReflectTint;
             // Only materials whose name contains one of these wear it (the rest keep their own look); null: all
             public string[] Only;
             public readonly Dictionary<Material, Material> Painted = new Dictionary<Material, Material>();
@@ -159,6 +176,320 @@ namespace PaPHideoutModule
         }
 
         private static readonly Dictionary<string, CustomCamo> Customs = new Dictionary<string, CustomCamo>();
+
+        // A preview's machine (PaintPreview): true Origins, false the default look; null when not previewing
+        private static bool? _previewOrigins;
+
+        /// <summary>
+        /// Another mod's camo for a gun (PaPApi.SetCamoProvider): given the gun, null for none, or
+        /// { origins look (bool), albedo, spec, tiling, glow, crystal hue, crystal glow pattern, keep when upgraded (bool), storm (bool) }.
+        /// </summary>
+        public static System.Func<Item, object[]> CamoProvider;
+
+        /// <summary>A caller's camo's normal map (PaPApi.SetCamoNormal), by its albedo: relief on the projected camo.</summary>
+        internal static readonly Dictionary<Texture2D, (Texture2D normal, float strength)> CamoNormals = new Dictionary<Texture2D, (Texture2D, float)>();
+        /// <summary>A caller's camo's surface map (PaPApi.SetCamoGloss: r smoothness, g metalness), by its albedo.</summary>
+        internal static readonly Dictionary<Texture2D, (Texture2D gloss, float strength)> CamoGloss = new Dictionary<Texture2D, (Texture2D, float)>();
+        /// <summary>A caller's camo's look in a raid (PaPApi.SetCamoRaidLook): brightness, relief and shine multipliers, by its albedo.</summary>
+        internal static readonly Dictionary<Texture2D, (float brightness, float relief, float shine)> CamoRaid = new Dictionary<Texture2D, (float, float, float)>();
+        /// <summary>A caller's camo drawn as glass (PaPApi.SetGlass), by its albedo.</summary>
+        internal static readonly Dictionary<Texture2D, PaPProjector.GlassLook> Glass = new Dictionary<Texture2D, PaPProjector.GlassLook>();
+        // (a 10th entry, when there: float[] anim, as PaintPreview's)
+        private static readonly HashSet<int> OwnCamoLogged = new HashSet<int>();
+
+        /// <summary>The owner's own camo on a model of their gun even while the machine holds it (the display gun going in).
+        /// Nothing chosen (or no provider): left as it is.</summary>
+        public static void ApplyOwn(GameObject go, Item item)
+        {
+            if (go == null || item == null || CamoProvider == null)
+                return;
+            _ignoreHeld = true;
+            try
+            {
+                // Not tracked: a refresh meanwhile would see the held gun and take the camo off again
+                OwnCamo(go, item);
+                Models.Remove(go);
+            }
+            finally
+            {
+                _ignoreHeld = false;
+            }
+        }
+
+        private static bool _ignoreHeld;
+
+        private static bool OwnCamo(GameObject go, Item item)
+        {
+            Weapon gun = null;
+            var seen = new HashSet<Item>();
+            for (Item i = item; i != null && seen.Add(i) && seen.Count < 32; i = i.CurrentAddress?.Container?.ParentItem)
+                if (i is Weapon w)
+                {
+                    gun = w;
+                    break;
+                }
+            if (gun == null || IsHeld(gun) && !_ignoreHeld)
+                return false;
+            object[] d;
+            try
+            {
+                d = CamoProvider(gun);
+            }
+            catch
+            {
+                return false;
+            }
+            if (d == null || d.Length < 9)
+                return false;
+            // Upgraded: the upgrade's own look, unless they keep their camo
+            if (OnInfusedGun(gun) && !(bool)d[7])
+                return false;
+            bool origins = (bool)d[0];
+            if (OwnCamoLogged.Add(go.GetInstanceID()))
+                PaPHideoutModulePlugin.Log.LogInfo($"[camo] {gun.TemplateId}'s model {go.name}: the owner's own camo ({(d[1] as Texture2D)?.name ?? (origins ? "Origins variant" : "?")})");
+            PaintPreview(go, item, true, origins, d[1] as Texture2D, d[2] as Texture2D, (float)d[3], (float)d[4], (float)d[5], d[6] as Texture2D, (bool)d[8],
+                d.Length >= 10 ? d[9] as float[] : null);
+            if (origins)
+                AnimatePreview(go);
+            return true;
+        }
+
+        // A recoloured crystal swapped back to the plain Origins copy (before the painter looks at the model again)
+        private static void UnHue(GameObject go)
+        {
+            if (go == null || HueSource.Count == 0)
+                return;
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                Material[] mats = r.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                    if (mats[i] != null && HueSource.TryGetValue(mats[i], out Material src))
+                    {
+                        mats[i] = src;
+                        changed = true;
+                    }
+                if (changed)
+                    r.sharedMaterials = mats;
+            }
+        }
+
+        // Our own camos (a preview or a player's chosen camo) leave wooden furniture alone (user, 2026-11-26: the PPSh)
+        private static bool _skipWood;
+        private static readonly Dictionary<string, CustomCamo> PreviewCamos = new Dictionary<string, CustomCamo>();
+        private static bool _classicCoverage;
+        // A recoloured crystal's hue (0..1), so its glow keeps that colour as it animates
+        private static readonly Dictionary<Material, float> HueOfCopy = new Dictionary<Material, float>();
+
+        /// <summary>
+        /// A display model painted as if its gun were upgraded (another mod's previews: SPZombies' weapon mastery, Dr. K's
+        /// Lab): the default look, the Origins look, or a camo of the caller's own (<paramref name="albedo"/>), whatever
+        /// the item's real state. <paramref name="paint"/> false takes any look off again. Best on the game's own pooled
+        /// model (its part views tell sights and mags from the gun), before a copy is taken.
+        /// </summary>
+        public static void PaintPreview(GameObject go, Item item, bool paint, bool origins, Texture2D albedo, Texture2D spec, float tiling, float glow,
+            float crystalHue = 0f, Texture2D crystalGlow = null, bool storm = false, float[] anim = null)
+        {
+            if (go == null)
+                return;
+            _paintRoot = go.transform;
+            _anim = anim != null && anim.Length >= 4 ? new Vector4(anim[0], anim[1], anim[2], anim[3]) : Vector4.zero;
+            _fit = anim != null && anim.Length >= 5 ? Mathf.RoundToInt(anim[4]) : 0;
+            // A recoloured Origins look (crystalHue): anim[1] its crystal and glow drifting up (a second), anim[5] 1 for the
+            // crystal alone, the furniture left as it is (SPZombies' PaP Jungle: user, 2026-11-27)
+            bool recoloured = origins && crystalHue > 0f && albedo == null;
+            _upDrift = recoloured && anim != null && anim.Length >= 2 ? anim[1] : 0f;
+            _crystalOnly = recoloured && anim != null && anim.Length >= 6 && anim[5] > 0.5f;
+            try
+            {
+                PaintPreviewOn(go, item, paint, origins, albedo, spec, tiling, glow, crystalHue, crystalGlow, storm);
+            }
+            finally
+            {
+                _paintRoot = null;
+                _crystalOnly = false;
+            }
+        }
+
+        // The model being painted (PaintPreview): a projected camo follows its space; its animation
+        private static Transform _paintRoot;
+        // A recoloured crystal's upward drift (0: the usual sway), and the crystal alone (no plating on the furniture)
+        private static float _upDrift;
+        private static bool _crystalOnly;
+        private static readonly Dictionary<Material, float> UpDrift = new Dictionary<Material, float>();
+        private static Vector4 _anim;
+        private static int _fit;
+
+        private static void PaintPreviewOn(GameObject go, Item item, bool paint, bool origins, Texture2D albedo, Texture2D spec, float tiling, float glow,
+            float crystalHue, Texture2D crystalGlow, bool storm)
+        {
+            Models.Remove(go);
+            // A hue-shifted Origins crystal (a caller's own colour of the Origins look) goes back to the plain Origins
+            // copy first, so the painter knows it again
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                Material[] mats = r.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                    if (mats[i] != null && HueSource.TryGetValue(mats[i], out Material src))
+                    {
+                        mats[i] = src;
+                        changed = true;
+                    }
+                if (changed)
+                    r.sharedMaterials = mats;
+            }
+            CustomCamo custom = null;
+            if (albedo != null)
+            {
+                // Where the gun's own default camo goes (a mod gun's etching on its metal only: the Wunderwaffe's
+                // wood and brass stay theirs), so does the caller's
+                CustomCamo own = CustomFor(item);
+                string key = albedo.GetInstanceID() + "|" + (own?.Tag ?? "") + "|" + _anim + "|" + _fit;
+                if (!PreviewCamos.TryGetValue(key, out custom))
+                    PreviewCamos[key] = custom = new CustomCamo
+                    {
+                        Tag = "preview " + albedo.name + (own != null ? " on " + own.Tag : ""), Albedo = albedo, Spec = spec, Tiling = tiling * (own?.Tiling ?? 1f),
+                        Glow = glow, Only = own?.Only, Anim = _anim, Fit = _fit, SpecTint = new Color(0.38f, 0.38f, 0.4f, 1f), ReflectTint = new Color(0.1f, 0.1f, 0.11f, 0.5f),
+                    };
+            }
+            _previewOrigins = origins && custom == null;
+            // A recoloured Origins keeps the default look's coverage (the Ray Gun's dial left alone, as Pack-a-Punch does)
+            _classicCoverage = paint && origins && crystalHue > 0f;
+            _skipWood = custom != null || _classicCoverage;
+            _custom = custom;
+            // No camo of the caller's own: the gun's own default (a mod gun's, through SetDefaultCamo: the Wunderwaffe's
+            // etching), as it would wear upgraded
+            if (_custom == null && !_previewOrigins.Value)
+                _custom = CustomFor(item);
+            try
+            {
+                Texture2D look = _custom?.Albedo ?? PaPAssets.CamoAlbedo;
+                foreach (var (renderer, owner) in Parts(go, item))
+                    SetPainted(renderer, paint && look != null && !(owner is Ammo) && !IsAmmoModel(renderer.transform, go.transform), look, owner);
+            }
+            finally
+            {
+                _previewOrigins = null;
+                _custom = null;
+                _classicCoverage = false;
+                _skipWood = false;
+            }
+            if (!paint || !origins || Mathf.Approximately(crystalHue, 0f))
+                return;
+            // The crystal in another colour (SPZombies' Dr. K's Prototype: the Origins look in purple)
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                Material[] mats = r.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    Material m = mats[i];
+                    if (m == null || !m.name.Contains(CrystalTag))
+                        continue;
+                    mats[i] = HueCopy(m, crystalHue, crystalGlow, storm, _upDrift);
+                    changed = true;
+                }
+                if (changed)
+                    r.sharedMaterials = mats;
+            }
+        }
+
+        private static readonly Dictionary<Material, Material> HueSource = new Dictionary<Material, Material>();
+        private static readonly Dictionary<(Material, int, Texture2D), Material> HueCopies = new Dictionary<(Material, int, Texture2D), Material>();
+        // Copies whose glow pattern is their own (it drifts), and those that flicker like lightning
+        private static readonly HashSet<Material> OwnGlow = new HashSet<Material>(), Stormy = new HashSet<Material>();
+        // Copies whose glow pattern only flashes in over the crystal's own glow: (the calm glow, the flash)
+        private static readonly Dictionary<Material, (Texture calm, Texture flash)> FlashGlow = new Dictionary<Material, (Texture, Texture)>();
+        // Our recoloured copies by name: the hands draw the game's own copy of ours ("... (Instance)"), which none of the
+        // tables above know, so its glow was never toned down and its lightning never flashed (user, 2026-11-26)
+        private static readonly Dictionary<string, Material> CopyByName = new Dictionary<string, Material>();
+
+        private static Material OurCopy(Material m)
+        {
+            if (m == null || HueOfCopy.ContainsKey(m))
+                return m;
+            return CopyByName.TryGetValue(Bare(m.name), out Material ours) && ours != null ? ours : m;
+        }
+        private static readonly Dictionary<(Texture, int), Texture2D> HueTextures = new Dictionary<(Texture, int), Texture2D>();
+
+        private static Material HueCopy(Material m, float hue, Texture2D glowPattern = null, bool storm = false, float upDrift = 0f)
+        {
+            int key = Mathf.RoundToInt(hue);
+            if (HueCopies.TryGetValue((m, key, glowPattern), out Material copy) && copy != null)
+                return copy;
+            copy = new Material(m) { name = m.name + $" (hue {key}{(glowPattern != null ? " " + glowPattern.name : "")})" };
+            if (upDrift > 0f)
+                UpDrift[copy] = upDrift;
+            foreach (int id in copy.GetTexturePropertyNameIDs())
+            {
+                Texture t = copy.GetTexture(id);
+                // The crystal's colour and its glow (origins_camo_e: left blue, the gun glowed blue: user, 2026-11-26),
+                // never its normal map
+                bool isGlow = t != null && (t == PaPAssets.OriginsCrystalGlow || t.name.Contains("origins_camo_e"));
+                // A variant's own glow pattern (cracks, lightning) in place of the crystal's; with storm, the crystal keeps
+                // its own glow and the pattern only flashes in (FlashGlow)
+                if (isGlow && glowPattern != null && !storm)
+                    copy.SetTexture(id, glowPattern);
+                else if (t != null && (isGlow || t == PaPAssets.OriginsCrystal || t.name.Contains("origins_crystal_c")))
+                {
+                    Texture2D hued = HueTexture(t, key);
+                    copy.SetTexture(id, hued);
+                    if (isGlow && glowPattern != null && storm)
+                        FlashGlow[copy] = (hued, glowPattern);
+                }
+            }
+            foreach (int id in new[] { EmissionColor, Shader.PropertyToID("_Color"), Shader.PropertyToID("_SpecColor") })
+            {
+                if (!copy.HasProperty(id))
+                    continue;
+                Color c = copy.GetColor(id);
+                Color.RGBToHSV(c, out float h, out float s, out float v);
+                Color shifted = Color.HSVToRGB(key / 360f, s, v, true);
+                shifted.a = c.a;
+                copy.SetColor(id, shifted);
+            }
+            HueCopies[(m, key, glowPattern)] = copy;
+            CopyByName[copy.name] = copy;
+            HueSource[copy] = m;
+            HueOfCopy[copy] = key / 360f;
+            if (glowPattern != null)
+                OwnGlow.Add(copy);
+            if (storm)
+                Stormy.Add(copy);
+            return copy;
+        }
+
+        // The texture with every colour turned round the hue wheel (read back through a render texture: the bundle's
+        // copy isn't readable)
+        private static Texture2D HueTexture(Texture source, int hue)
+        {
+            if (HueTextures.TryGetValue((source, hue), out Texture2D done) && done != null)
+                return done;
+            int w = Mathf.Min(source.width, 1024), h = Mathf.Min(source.height, 1024);
+            RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture was = RenderTexture.active;
+            Graphics.Blit(source, rt);
+            RenderTexture.active = rt;
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, true) { name = source.name + $"_hue{hue}", wrapMode = TextureWrapMode.Repeat };
+            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            RenderTexture.active = was;
+            RenderTexture.ReleaseTemporary(rt);
+            Color32[] px = tex.GetPixels32();
+            float turn = hue / 360f;
+            for (int i = 0; i < px.Length; i++)
+            {
+                Color c = px[i];
+                Color.RGBToHSV(c, out float hh, out float s, out float v);
+                Color n = Color.HSVToRGB(turn, s, v);
+                n.a = c.a;
+                px[i] = n;
+            }
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            HueTextures[(source, hue)] = tex;
+            return tex;
+        }
         // The custom camo of the gun being painted right now (Apply), if it has one
         private static CustomCamo _custom;
 
@@ -245,6 +576,11 @@ namespace PaPHideoutModule
                     return t.scale;
             return otherwise;
         }
+
+        // The default camo drawn 2.5x finer on every gun that hasn't set its own size (SetTiling): at the old size the
+        // pattern stretched into streaks along long UV islands (an M1A's stock, user 2026-11-26), as it did on the
+        // Thundergun before it asked for 2.5x itself. Guns with their own size keep it as they set it
+        private const float GameGunTiling = 2.5f;
 
         private static float TilingScale(Material original, int kind = 0) =>
             kind != 0 ? Scale(OriginsTilingScales, original, Scale(TilingScales, original, 1f)) : Scale(TilingScales, original, 1f);
@@ -342,6 +678,9 @@ namespace PaPHideoutModule
             renderer.SetPropertyBlock(CrystalBlock, slot);
         }
 
+        /// <summary>Every Origins crystal's glow, times this (PaPApi.SetCrystalGlowScale: a zombies match turns it down).</summary>
+        internal static float CrystalGlowScale = 1f;
+
         private static void AnimateCrystalSlots(float t)
         {
             if (CrystalSlots.Count == 0)
@@ -357,7 +696,7 @@ namespace PaPHideoutModule
             // Barely drifting, swaying back and forth: suspended in jelly rather than flowing
             var flow = new Vector2(t * 0.008f + 0.025f * Mathf.Sin(t * 0.31f), t * 0.005f + 0.02f * Mathf.Sin(t * 0.23f + 1.7f));
             Color body = new Color(shade, shade, shade, 1f) * 1.15f;
-            Color glow = new Color(0.35f, 0.85f, 1f) * (1.0f + 1.2f * pulse);
+            Color glow = new Color(0.35f, 0.85f, 1f) * (1.0f + 1.2f * pulse) * CrystalGlowScale;
             foreach (var pair in CrystalSlots)
             {
                 if (!pair.Key.isVisible)
@@ -380,17 +719,70 @@ namespace PaPHideoutModule
                     // property blocks never showed on guns in the hands
                     if (kind.icon)
                         continue; // a picture's copy keeps the dimmed colour it was given
+                    Material ours = OurCopy(m);
+                    // A variant drifting slowly upwards (PaP Jungle): its crystal and its glow rise, the glow a little faster
+                    bool rising = UpDrift.TryGetValue(ours, out float up);
+                    Vector2 myFlow = rising ? new Vector2(0.006f * Mathf.Sin(t * 0.21f), -t * up) : flow;
                     if (m.IsKeywordEnabled("_DETAIL_MULX2"))
                     {
-                        m.SetTextureOffset(DetailAlbedoId, flow);
+                        m.SetTextureOffset(DetailAlbedoId, myFlow);
                     }
                     else
                     {
-                        m.SetTextureOffset(MainTexId, flow);
+                        m.SetTextureOffset(MainTexId, myFlow);
                         m.SetColor(ColorId, body);
                     }
-                    m.SetColor(EmissionColor, glow);
+                    bool recoloured = HueOfCopy.TryGetValue(ours, out float hue);
+                    // A recoloured crystal (Dr. K's Prototype) glows far less: in the dark its own light swamped the gun
+                    // into flat glare (user, 2026-11-26: "the camo still seems bright"; lit, it "looks really good")
+                    Color g = recoloured ? Recolour(glow, hue) * 0.28f : glow;
+                    // Its own pattern drifts the other way; lightning flashes now and then, bright, then gone
+                    if (OwnGlow.Contains(ours) && m.HasProperty(EmissionMap))
+                        m.SetTextureOffset(EmissionMap, rising ? new Vector2(0f, -t * up * 1.6f) : new Vector2(-flow.x * 1.6f, flow.y * 2.2f));
+                    if (FlashGlow.TryGetValue(ours, out var fg) && m.HasProperty(EmissionMap))
+                    {
+                        // Lightning through the crystal (Dr. K's Prototype, user 2026-11-26: "the lightning needs to flash"):
+                        // the crystal's own glow, and now and then a flicker of the pattern with the lightning in it
+                        float n = Mathf.PerlinNoise(t * 6f, m.GetInstanceID() * 0.001f);
+                        bool flash = n > 0.7f && Mathf.PerlinNoise(t * 31f, 3.3f) > 0.35f;
+                        Texture want = flash ? fg.flash : fg.calm;
+                        if (m.GetTexture(EmissionMap) != want)
+                            m.SetTexture(EmissionMap, want);
+                        if (flash)
+                            g *= 1.35f;
+                    }
+                    else if (Stormy.Contains(ours))
+                    {
+                        float n = Mathf.PerlinNoise(t * 7f, m.GetInstanceID() * 0.001f);
+                        g *= n > 0.72f ? 1.6f : n > 0.6f ? 1.15f : 0.7f;
+                    }
+                    m.SetColor(EmissionColor, g);
                 }
+            }
+        }
+
+        private static Color Recolour(Color c, float hue)
+        {
+            Color.RGBToHSV(c, out _, out float s, out float v);
+            Color r = Color.HSVToRGB(hue, s, v, true);
+            r.a = c.a;
+            return r;
+        }
+
+        /// <summary>
+        /// A preview copy's crystal brought to life (its renderers aren't the game's, so nothing tracks them): it drifts
+        /// and pulses like any Origins gun's, in its own colour.
+        /// </summary>
+        public static void AnimatePreview(GameObject go)
+        {
+            if (go == null)
+                return;
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                Material[] mats = r.sharedMaterials;
+                for (int i = 0; i < mats.Length; i++)
+                    if (mats[i] != null && mats[i].name.Contains(CrystalTag))
+                        Track(r, i, 1);
             }
         }
 
@@ -407,7 +799,7 @@ namespace PaPHideoutModule
                     m.SetTextureOffset(texture, offset);
                 if (m.HasProperty(EmissionMap))
                     m.SetTextureOffset(EmissionMap, new Vector2(-t * 0.008f + 0.02f * Mathf.Sin(t * 0.27f), t * 0.005f));
-                float pulse = 0.45f + 0.2f * Mathf.Sin(t * 0.5f) + 0.1f * Mathf.Sin(t * 1.3f);
+                float pulse = (0.45f + 0.2f * Mathf.Sin(t * 0.5f) + 0.1f * Mathf.Sin(t * 1.3f)) * CrystalGlowScale;
                 if (m.HasProperty(EmissionColor))
                     m.SetColor(EmissionColor, new Color(pulse, pulse, pulse, 1f));
                 // The colour map itself breathes too (not every gun shader takes an emission map)
@@ -640,6 +1032,8 @@ namespace PaPHideoutModule
             }
             if (changed)
                 renderer.sharedMaterials = materials;
+            if (_paintRoot != null && materials.Any(PaPProjector.IsProjected))
+                PaPProjector.Mark(renderer, _paintRoot);
         }
 
         private const string PaintedSuffix = " (115)";
@@ -684,6 +1078,57 @@ namespace PaPHideoutModule
             return original != null;
         }
 
+        // One tile of a projected camo at tiling 1, in the gun's metres (a tiling of 2 is half that)
+        private const float ProjectedTile = 0.6f;
+
+        // The classic look projected on a Standard-shader mod gun: about as big as on the game's guns
+        private const float ClassicProjectedTiling = 1.2f;
+
+        // The classic look baked for the projector (assets\pap_camo_projected.png beside the DLL), loaded once
+        private static Texture2D _projectedClassic;
+        private static bool _projectedLooked;
+        private static Texture2D ProjectedClassic
+        {
+            get
+            {
+                if (_projectedLooked)
+                    return _projectedClassic;
+                _projectedLooked = true;
+                try
+                {
+                    string file = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(PaPCamo).Assembly.Location) ?? ".", "pap_camo_projected.png");
+                    if (System.IO.File.Exists(file))
+                    {
+                        _projectedClassic = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = "pap_camo_projected", wrapMode = TextureWrapMode.Repeat, anisoLevel = 4 };
+                        _projectedClassic.LoadImage(System.IO.File.ReadAllBytes(file));
+                    }
+                }
+                catch (System.Exception e)
+                {
+                    PaPHideoutModulePlugin.Log.LogWarning($"PaP: the projected classic camo didn't load ({e.Message})");
+                }
+                return _projectedClassic;
+            }
+        }
+
+        // Its surface: glossy, part metal (r smoothness, g metalness, linear)
+        private static Texture2D _classicGloss;
+        private static Texture2D ClassicGloss
+        {
+            get
+            {
+                if (_classicGloss != null)
+                    return _classicGloss;
+                _classicGloss = new Texture2D(4, 4, TextureFormat.RGBA32, false, true) { name = "PaP classic gloss", wrapMode = TextureWrapMode.Repeat };
+                var px = new Color32[16];
+                for (int i = 0; i < px.Length; i++)
+                    px[i] = new Color32(200, 150, 0, 255);
+                _classicGloss.SetPixels32(px);
+                _classicGloss.Apply(false, true);
+                return _classicGloss;
+            }
+        }
+
         private static Material PaintedFor(Material original, Texture2D camo, int kind)
         {
             CustomCamo custom = kind == 0 ? _custom : null;
@@ -693,15 +1138,67 @@ namespace PaPHideoutModule
             if (camo == null)
                 camo = PaPAssets.CamoAlbedo; // an Origins texture that isn't in the bundle: the the original look
 
+            // Our own flat camos (a caller's: SPZombies' mastery and prestige camos) go on as deferred decals (user,
+            // 2026-11-26: they sat badly on the guns' UVs): through the
+            // G-buffer, projected in the gun's space, over the part's own material, which keeps its normals and gloss
+            // A mod gun on Unity's Standard shader wearing the classic look (the Ray Gun Mark II, the Thundergun): painted into
+            // its own material it came out plain shiny black or purple, not as on the game's guns (user, 2026-11-28: "pap
+            // camo on wonder weapons besides wunderwaffe dont look good at all"). Projected like the mastery camos instead,
+            // over the part's own material. The Ray Gun's red-only camo (SplitOnRed) stays as it is
+            if (kind == 0 && custom == null && !_iconPass && _paintRoot != null && PaPProjector.Material != null && camo != null
+                && original.shader != null && original.shader.name.StartsWith("Standard") && !RedSplitWords.Any(Bare(original.name).ToLowerInvariant().Contains))
+            {
+                painted = new Material(original) { name = PaintedName(original, kind) };
+                // As it reads on the game's guns through their own shader (lilac-silver metal, the copper-red traces of its
+                // spec map shining): the bare colour map is near black and flat (still black after the first try: user,
+                // 2026-11-28 "pls fix this now"), so a picture baked from both maps (assets\pap_camo_projected.png,
+                // tools\make_projected_classic.py), drawn part metal so its traces shine copper
+                Texture2D baked = ProjectedClassic;
+                PaPProjector.Register(painted, new PaPProjector.Look
+                {
+                    Albedo = baked ?? camo, Spec = baked != null ? null : PaPAssets.CamoSpec, Size = ProjectedTile / ClassicProjectedTiling,
+                    Alpha = 0.97f, Tint = baked != null ? Color.white : new Color(3.6f, 3.5f, 3.8f, 1f), SpecTint = new Color(0.5f, 0.5f, 0.5f, 1f),
+                    Gloss = ClassicGloss, GlossStrength = 1f,
+                });
+                cache[original] = painted;
+                Originals[painted] = original;
+                return painted;
+            }
+            if (kind == 0 && custom != null && custom.Tag != null && custom.Tag.StartsWith("preview") && !_iconPass && _paintRoot != null
+                && PaPProjector.Material != null && !RedSplitWords.Any(Bare(original.name).ToLowerInvariant().Contains))
+            {
+                painted = new Material(original) { name = PaintedName(original, kind) };
+                // The game's colour tint (FDE parts) would show in the ambient light under the camo: off
+                if (painted.HasProperty(HasTint))
+                    painted.SetFloat(HasTint, 0f);
+                CamoNormals.TryGetValue(camo, out var relief);
+                CamoGloss.TryGetValue(camo, out var surface);
+                Glass.TryGetValue(camo, out PaPProjector.GlassLook glass);
+                PaPProjector.Register(painted, new PaPProjector.Look
+                {
+                    Albedo = camo, Spec = custom.Spec, Size = ProjectedTile / Mathf.Max(0.1f, custom.Tiling),
+                    Alpha = 0.96f, Tint = new Color(0.9f, 0.9f, 0.9f, 1f), Anim = custom.Anim, Fit = custom.Fit,
+                    SpecTint = custom.SpecTint ?? new Color(0.35f, 0.35f, 0.37f, 1f),
+                    Normal = relief.normal, NormalStrength = relief.strength,
+                    Gloss = glass != null ? PaPProjector.GlassGloss : surface.gloss, GlossStrength = glass != null ? 1f : surface.strength,
+                    Glass = glass,
+                });
+                cache[original] = painted;
+                Originals[painted] = original;
+                return painted;
+            }
             Shader glowing = IsCrystal(kind) ? Shader.Find("Standard (Specular setup)") : null;
             painted = glowing != null ? new Material(glowing) { name = PaintedName(original, kind) } : new Material(original) { name = PaintedName(original, kind) };
             int texture = glowing != null ? Shader.PropertyToID("_MainTex") : BaseColorTexture(painted);
-            float tiling = (custom != null ? custom.Tiling : kind == 0 ? DefaultTiling * PaPAssets.CamoLookTiling : PaPHideoutModulePlugin.CamoTiling) * TilingScale(original, kind);
+            float tiling = (custom != null ? custom.Tiling : kind == 0 ? DefaultTiling * PaPAssets.CamoLookTiling : PaPHideoutModulePlugin.CamoTiling) * TilingScale(original, kind)
+                           * (custom == null && kind == 0 && Scale(TilingScales, original, -1f) < 0f ? GameGunTiling : 1f);
             painted.SetTexture(texture, camo);
             painted.SetTextureScale(texture, new Vector2(tiling, tiling));
             painted.SetTextureOffset(texture, Vector2.zero);
+            // A caller's own camo a touch darker: its art is lit for a menu, the raid's sun washed it out (user, 2026-11-26)
+            bool ours = custom != null && custom.Tag != null && custom.Tag.StartsWith("preview");
             foreach (int color in BaseColors.Where(painted.HasProperty))
-                painted.SetColor(color, kind == 0 ? DefaultTint : Color.white);
+                painted.SetColor(color, kind == 0 ? (ours ? new Color(0.8f, 0.8f, 0.8f, 1f) : DefaultTint) : Color.white);
             // The game colours FDE (and other coloured) parts with a tint over the texture: off, or the camo comes out tan
             if (kind == 0 && painted.HasProperty(HasTint))
                 painted.SetFloat(HasTint, 0f);
@@ -714,6 +1211,24 @@ namespace PaPHideoutModule
                 painted.SetTexture(SpecMap, spec);
                 painted.SetTextureScale(SpecMap, new Vector2(tiling, tiling));
                 painted.SetTextureOffset(SpecMap, Vector2.zero);
+            }
+            // A mod gun on Unity's Standard shader (the Ray Gun, Thundergun): its own scuffed spec-gloss and occlusion
+            // maps stayed under the default camo, so it came out dark and worn next to the game's guns (user, 2026-11-27):
+            // off under the default look, which brings its own spec colour and gloss below
+            if (kind == 0 && (custom == null || custom.SpecGloss == null) && painted.shader != null && painted.shader.name.StartsWith("Standard"))
+            {
+                if (painted.HasProperty("_SpecGlossMap"))
+                {
+                    painted.SetTexture("_SpecGlossMap", null);
+                    painted.DisableKeyword("_SPECGLOSSMAP");
+                }
+                if (painted.HasProperty("_MetallicGlossMap"))
+                {
+                    painted.SetTexture("_MetallicGlossMap", null);
+                    painted.DisableKeyword("_METALLICGLOSSMAP");
+                }
+                if (painted.HasProperty("_OcclusionMap"))
+                    painted.SetTexture("_OcclusionMap", null);
             }
             if (custom != null && custom.SpecGloss != null && painted.HasProperty("_SpecGlossMap"))
             {
@@ -733,12 +1248,12 @@ namespace PaPHideoutModule
             if (kind == 0)
             {
                 if (painted.HasProperty("_Specularness"))
-                    painted.SetFloat("_Specularness", custom == null && PaPAssets.CamoShiny ? 1.7f : 1.1f);
+                    painted.SetFloat("_Specularness", custom == null && PaPAssets.CamoShiny ? 1.7f : ours ? 0.85f : 1.1f);
                 if (painted.HasProperty("_Glossness"))
-                    painted.SetFloat("_Glossness", custom == null && PaPAssets.CamoShiny ? 2.2f : 1.6f);
+                    painted.SetFloat("_Glossness", custom == null && PaPAssets.CamoShiny ? 2.2f : ours ? 1.3f : 1.6f);
                 // A dark, bluish reflection: glossy black, not chrome (a bright one turned the whole gun light grey)
                 if (painted.HasProperty("_ReflectColor"))
-                    painted.SetColor("_ReflectColor", custom != null ? new Color(0.35f, 0.28f, 0.16f, 0.5f)
+                    painted.SetColor("_ReflectColor", custom != null ? custom.ReflectTint ?? new Color(0.35f, 0.28f, 0.16f, 0.5f)
                         : PaPAssets.CamoShiny ? new Color(0.3f, 0.32f, 0.38f, 0.8f) : new Color(0.12f, 0.13f, 0.17f, 0.5f));
             }
             // Shiny black: glossy, but not mirror-metal (a high metallic reflects the room and reads silver)
@@ -750,7 +1265,7 @@ namespace PaPHideoutModule
             if (painted.HasProperty("_Metallic"))
                 painted.SetFloat("_Metallic", kind == 2 ? 0.4f : 0.1f);
             if (painted.HasProperty("_SpecColor"))
-                painted.SetColor("_SpecColor", custom != null ? new Color(0.75f, 0.6f, 0.35f, 1f)
+                painted.SetColor("_SpecColor", custom != null ? custom.SpecTint ?? new Color(0.75f, 0.6f, 0.35f, 1f)
                     : kind == 0 ? (PaPAssets.CamoShiny ? new Color(0.8f, 0.8f, 0.85f, 1f) : new Color(0.55f, 0.55f, 0.6f, 1f)) : new Color(0.25f, 0.25f, 0.28f, 1f));
             // A faint self-glow of the pattern, so the traces still read in dark rooms. Only where the shader takes an
             // emission map: a colour alone would wash the whole gun in one flat tint
@@ -816,6 +1331,28 @@ namespace PaPHideoutModule
                 painted.SetFloat("_Glossiness", 0.5f);
                 painted.SetColor("_SpecColor", new Color(0.22f, 0.24f, 0.27f, 1f));
             }
+            // A gun that wears its camo only on its red (the Ray Gun: SplitOnRed), the default look and anyone's own
+            // camo too, not just Origins (user, 2026-11-26: "all camos on the raygun need to follow its rule of only
+            // changing the red colour"): the camo baked into its own colour map, on the red texels only
+            if (kind == 0 && camo != null && RedSplitWords.Any(Bare(original.name).ToLowerInvariant().Contains))
+            {
+                // The classic look on the Ray Gun's red: the picture baked for projection (its own colour map is near black: the
+                // red came out black, user 2026-11-28), any other camo as it is
+                Texture camoForRed = custom == null && ProjectedClassic != null ? ProjectedClassic : camo;
+                var (main, glowMap) = RedCamo(original, camoForRed, tiling);
+                if (main != null)
+                {
+                    painted.SetTexture(texture, main);
+                    painted.SetTextureScale(texture, Vector2.one);
+                    if (painted.HasProperty(EmissionMap))
+                    {
+                        painted.SetTexture(EmissionMap, glowMap);
+                        painted.SetTextureScale(EmissionMap, Vector2.one);
+                    }
+                    if (painted.HasProperty(SpecMap))
+                        painted.SetTexture(SpecMap, null);
+                }
+            }
             if (_iconPass)
             {
                 // The studio overexposes: dimmer colour, no self-glow, so the picture matches the model in the hands
@@ -871,6 +1408,7 @@ namespace PaPHideoutModule
         };
 
         private const string SightsCategory = "5448fe7a4bdc2d6f028b456b", ScopeCategory = "55818ae44bdc2dde698b456c";
+        private const string PistolGripCategory = "55818a684bdc2ddd698b456d";
 
         private static bool InCategory(Item item, string categoryId)
         {
@@ -904,8 +1442,79 @@ namespace PaPHideoutModule
         /// Which look a material gets: -1 none, 0 the the original camo (shiny black, metal only), 1 Origins crystal, 2 Origins
         /// metal plating (furniture and attachments of an Origins gun). The reasons for skipping are logged once.
         /// </summary>
+        /// <summary>
+        /// A gun's own camo coverage (PaPApi.SetCamoCoverage), by template: 1 the whole gun, wood too, but optics, magazines
+        /// and glass (SV-98, Mosin, M1A: their stocks are the gun's body); 2 the metal only, never its stock, handguard,
+        /// grips or wood (MP-43-1C, KS-23M). User, 2026-11-27.
+        /// </summary>
+        internal static readonly Dictionary<string, int> Coverage = new Dictionary<string, int>();
+
+        private static int CoverageOf(Item owner)
+        {
+            if (Coverage.Count == 0)
+                return 0;
+            var seen = new HashSet<Item>();
+            for (Item i = owner; i != null && seen.Add(i) && seen.Count < 32; i = i.CurrentAddress?.Container?.ParentItem)
+                if (i is Weapon w)
+                    return Coverage.TryGetValue(w.TemplateId.ToString(), out int c) ? c : 0;
+            return 0;
+        }
+
+        private static readonly string[] FurnitureSlots = { "mod_stock", "mod_handguard", "mod_pistol_grip", "mod_foregrip" };
+
         private static int PaintKind(Material mat, Item owner, Renderer renderer)
         {
+            int coverage = CoverageOf(owner);
+            if (coverage == 2 && mat != null)
+            {
+                string slot = owner is Weapon ? "" : SlotOf(owner);
+                string wood = mat.name.ToLowerInvariant() + " " + (mat.GetTexture(BaseColorTexture(mat))?.name ?? "").ToLowerInvariant();
+                if (FurnitureSlots.Any(slot.StartsWith) || InCategory(owner, PistolGripCategory) || wood.Contains("wood"))
+                    return Skip(mat, "furniture (this gun takes camo on its metal only)");
+            }
+            int kind = PaintKindOf(mat, owner, renderer);
+            if (coverage == 1 && kind < 0 && mat != null && _custom != null && _custom.Tag != null && _custom.Tag.StartsWith("preview"))
+            {
+                // The whole gun: what the usual rules left (the wooden stock and handguard) goes on too
+                bool optic = !(owner is IronSight) && owner != null && !(owner is Weapon)
+                             && (InCategory(owner, SightsCategory) || SkipOwnerWords.Any(owner.GetType().Name.ToLowerInvariant().Contains));
+                string name = mat.name.ToLowerInvariant();
+                if (!optic && !(owner is Magazine) && mat.shader != null && mat.renderQueue < 2450 && BaseColorTexture(mat) != 0
+                    && !name.Contains("glass") && !name.Contains("lens") && !SoftWords.Any(name.Contains))
+                    return Note(mat, 0);
+            }
+            // The crystal alone (a caller's recoloured variant that leaves the furniture be): no plating
+            if (_crystalOnly && kind == 2)
+                return Skip(mat, "plating (this variant leaves the furniture alone)");
+            return kind;
+        }
+
+        private static int PaintKindOf(Material mat, Item owner, Renderer renderer)
+        {
+            // A caller's own flat camo (SPZombies' mastery and prestige camos): only where the Origins look puts its
+            // crystal, the gun's main metal (user, 2026-11-26: the M1911's grips, trigger and hammer took it); the Ray
+            // Gun's split red keeps it (baked onto the red only)
+            if (_custom != null && _custom.Tag != null && _custom.Tag.StartsWith("preview"))
+            {
+                bool? was = _previewOrigins;
+                _previewOrigins = true;
+                int asOrigins = PaintKindRaw(mat, owner, renderer);
+                if (asOrigins == 1 && RedSplitWords.Any(Bare(mat.name).ToLowerInvariant().Contains))
+                    asOrigins = 3;
+                _previewOrigins = was;
+                if (asOrigins != 1 && asOrigins != 3)
+                    return CamoOnAttachment(mat, owner) ? 0 : -1;
+            }
+            // Only where the default look would go (a recoloured Origins preview)
+            if (_classicCoverage)
+            {
+                bool? was = _previewOrigins;
+                _previewOrigins = false;
+                int classic = PaintKindRaw(mat, owner, renderer);
+                _previewOrigins = was;
+                if (classic < 0)
+                    return classic;
+            }
             int kind = PaintKindRaw(mat, owner, renderer);
             // A crystal material that also holds wood (a shotgun's receiver and grip in one) or, for a mod gun that asks,
             // other colours, is split per texel instead of going all crystal
@@ -922,6 +1531,30 @@ namespace PaPHideoutModule
             if (redWord)
                 return SplitFor(mat) != null ? 3 : 1;
             return kind;
+        }
+
+        // A caller's flat camo goes on the attachments too (user, 2026-11-26: "make the camos work with the attachments"):
+        // mounts and rails, stocks, foregrips, handguards and muzzle devices; never optics, lights, lasers, magazines or
+        // pistol grips (the M1911's grips stay theirs), and never wood, rubber, fabric or glass
+        private static readonly string[] CamoAttachmentSlots =
+            { "mod_stock", "mod_muzzle", "mod_mount", "mod_foregrip", "mod_handguard", "mod_gas_block", "mod_barrel" };
+
+        private static bool CamoOnAttachment(Material mat, Item owner)
+        {
+            if (mat == null || owner == null || owner is Weapon || owner is Magazine || owner is IronSight)
+                return false;
+            // Never a pistol grip, whatever slot it sits in (the KS-23M's grip is in its "mod_stock" slot and took the camo:
+            // user, 2026-11-27)
+            if (InCategory(owner, SightsCategory) || InCategory(owner, PistolGripCategory))
+                return false;
+            string slot = SlotOf(owner);
+            if (!CamoAttachmentSlots.Any(slot.StartsWith))
+                return false;
+            string name = mat.name.ToLowerInvariant();
+            Texture main = mat.GetTexture(BaseColorTexture(mat));
+            if (main != null)
+                name += " " + main.name.ToLowerInvariant();
+            return !name.Contains("wood") && !name.Contains("glass") && !name.Contains("lens") && !SoftWords.Any(name.Contains);
         }
 
         // ---------- Origins split ----------
@@ -1067,6 +1700,64 @@ namespace PaPHideoutModule
         }
 
         /// <summary>A texture's pixels at the given size, through the GPU (game textures aren't readable).</summary>
+        private static readonly Dictionary<(Material, Texture, int), (Texture2D, Texture2D)> RedCamos = new Dictionary<(Material, Texture, int), (Texture2D, Texture2D)>();
+
+        /// <summary>The material's own colour map with the camo (tiled) on its red texels only, and a glow map of just those.</summary>
+        private static (Texture2D main, Texture2D glow) RedCamo(Material original, Texture camo, float tiling)
+        {
+            var key = (original, camo, Mathf.RoundToInt(tiling * 100f));
+            if (RedCamos.TryGetValue(key, out var done))
+                return done;
+            (Texture2D, Texture2D) result = (null, null);
+            try
+            {
+                int textureId = BaseColorTexture(original);
+                Texture source = textureId != 0 ? original.GetTexture(textureId) : null;
+                if (source != null)
+                {
+                    int w = Mathf.Min(1024, source.width), h = Mathf.Max(1, source.height * w / source.width);
+                    Color32[] px = Read(source, w, h);
+                    int cw = Mathf.Min(512, camo.width), ch = Mathf.Min(512, camo.height);
+                    Color32[] cp = Read(camo, cw, ch);
+                    var red = new float[px.Length];
+                    for (int i = 0; i < px.Length; i++)
+                    {
+                        Color.RGBToHSV(px[i], out float hue, out float sat, out float val);
+                        red[i] = (hue < 0.05f || hue > 0.94f) && sat > 0.35f && val > 0.1f ? 1f : 0f;
+                    }
+                    float[] soft = Blur(red, w, h, 1);
+                    var main = new Color32[px.Length];
+                    var glow = new Color32[px.Length];
+                    for (int y = 0; y < h; y++)
+                    {
+                        int cy = (int)(Mathf.Repeat((y + 0.5f) / h * tiling, 1f) * ch) % ch;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int i = y * w + x;
+                            int cx = (int)(Mathf.Repeat((x + 0.5f) / w * tiling, 1f) * cw) % cw;
+                            Color32 c = cp[cy * cw + cx];
+                            float m = Mathf.Clamp01(soft[i]);
+                            main[i] = Color32.Lerp(px[i], c, m);
+                            glow[i] = Color32.Lerp(new Color32(0, 0, 0, 255), c, m);
+                        }
+                    }
+                    var mainTex = new Texture2D(w, h, TextureFormat.RGBA32, true) { name = original.name + "_redcamo", wrapMode = TextureWrapMode.Repeat };
+                    mainTex.SetPixels32(main);
+                    mainTex.Apply(true);
+                    var glowTex = new Texture2D(w, h, TextureFormat.RGBA32, true) { name = original.name + "_redcamo_e", wrapMode = TextureWrapMode.Repeat };
+                    glowTex.SetPixels32(glow);
+                    glowTex.Apply(true);
+                    result = (mainTex, glowTex);
+                }
+            }
+            catch (System.Exception e)
+            {
+                PaPHideoutModulePlugin.Log.LogWarning($"[camo] red-only camo of {original.name} skipped: {e.Message}");
+            }
+            RedCamos[key] = result;
+            return result;
+        }
+
         private static Color32[] Read(Texture source, int w, int h)
         {
             RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
@@ -1124,6 +1815,8 @@ namespace PaPHideoutModule
             bool origins = OnOriginsGun(owner);
             if (!origins && PlainWords.Any(name.Contains) && OnModGun(owner))
                 return Skip(mat, "kept plain by its mod");
+            if (_skipWood && name.Contains("wood"))
+                return Skip(mat, "wood (our camos leave it)");
 
             if (!origins)
             {
@@ -1184,6 +1877,9 @@ namespace PaPHideoutModule
 
         internal static bool OnOriginsGun(Item item)
         {
+            // A preview paints as if upgraded on the machine it asks for
+            if (_previewOrigins.HasValue)
+                return _previewOrigins.Value;
             var seen = new HashSet<Item>();
             for (; item != null && seen.Add(item) && seen.Count < 32; item = item.CurrentAddress?.Container?.ParentItem)
             {

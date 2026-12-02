@@ -107,6 +107,17 @@ namespace PaPHideoutModule
                 PaPCamo.Apply(_model, on ? weapon : null);
         }
 
+        /// <summary>
+        /// The owner's own camo (another mod's pick, e.g. SPZombies' mastery camos) on the display gun, even while the
+        /// machine holds the gun (ShowCamo leaves a held gun plain). SPZombies calls it on the way in (user, 2026-11-30:
+        /// "guns going into the pap machine should have the players chosen camo on as it goes in").
+        /// </summary>
+        public void ShowOwnCamo(Item weapon)
+        {
+            if (_model != null)
+                PaPCamo.ApplyOwn(_model, weapon);
+        }
+
         public void Dispose()
         {
             if (_model != null)
@@ -150,8 +161,12 @@ namespace PaPHideoutModule
                 .ToArray();
             if (renderers.Length == 0)
                 return new Bounds(go.transform.position, Vector3.one * 0.5f);
-            Bounds bounds = renderers[0].bounds;
-            foreach (Renderer r in renderers.Skip(1))
+            // Small strays (a chambered round, a spare part parked off the gun) left out: on a pistol one pulled the whole
+            // gun off the machine's middle (user, 2026-11-30: "pistols need to be centered in the pap machine")
+            float biggest = renderers.Max(r => r.bounds.size.magnitude);
+            Renderer[] main = renderers.Where(r => r.bounds.size.magnitude >= biggest * 0.15f).ToArray();
+            Bounds bounds = main[0].bounds;
+            foreach (Renderer r in main.Skip(1))
                 bounds.Encapsulate(r.bounds);
             return bounds;
         }

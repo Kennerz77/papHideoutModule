@@ -489,7 +489,7 @@ public static class PaPImporter
         if (se.Name == SignMaterial && albedo != null)
         {
             mat.SetTexture("_EmissionMap", albedo);
-            mat.SetColor("_EmissionColor", new Color(0.55f, 0.52f, 0.52f)); // dimmer than the the original sign: Tarkov's hideout is dark and it bloomed to white
+            mat.SetColor("_EmissionColor", new Color(0.55f, 0.52f, 0.52f)); // dimmer than the the original sign: the hideout is dark and it bloomed to white
             mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             mat.EnableKeyword("_EMISSION");
         }

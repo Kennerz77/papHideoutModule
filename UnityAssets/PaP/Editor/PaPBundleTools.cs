@@ -105,6 +105,8 @@ public static class PaPBundleTools
                     "Assets/PaP/Camo/pap_camo_chronicles_s.png",
                     "Assets/PaP/Camo/pap_camo_zod_c.png",
                     "Assets/PaP/Camo/pap_camo_zod_e.png",
+                    // Camos painted through the G-buffer, projected in the gun's space (PaPProjector)
+                    "Assets/PaP/Camo/pap_projected_camo.shader",
                     "Assets/PaP/Audio/pap_rock_hum.wav",
                     // The hideout's green 115 rocks: the rock, its pickup sound, and the song the radio plays
                     PaPRockBuilder.GreenPrefabPath,

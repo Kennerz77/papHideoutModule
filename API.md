@@ -156,6 +156,8 @@ To infuse a gun yourself (a quest reward, a trader item), inject `PaPService` an
 | `KeepMaterialsPlain(word, words...)` | Default camo: which of your materials stay plain |
 | `SetOriginsLook(word, crystal)` / `SetOriginsPartLook(word, crystal)` | Origins: crystal or plating, by material / renderer name |
 | `KeepOriginsPlain(word)`, `PaintCutoutOnOrigins(word)`, `SplitOnRed(word)` | Origins: skip, paint alpha-tested, split red from the rest |
+| `SetCamoNormal(albedo, normal[, strength])` | A projected camo's relief (a tangent-space normal map, linear, repeating like the camo), by its albedo. Needs the bundle from 2026-11-27 on. |
+| `SetCamoGloss(albedo, gloss[, strength])` | A projected camo's surface (linear map: r smoothness, g metalness, repeating like the camo), replacing the gun's own by `strength`; metal takes the camo's colour into the specular. Needs the bundle from 2026-11-27 on (an older one ignores it). |
 | `SetCamoTiling(word, scale[, originsScale])` | Camo drawn at another size on materials with this word in their name (2 = twice as small); for texture layouts that stretch it. `originsScale` sets the Origins look's size on its own (PaP 2.2.1+). PaP 2.1.2+ |
 | `SetOriginsGlow(word, scale)` | Origins crystal glow strength on materials with this word in their name (1 = normal). PaP 2.2.1+ |
 | `ApplyCamo(model, item)` | Paint (or clear) the camo on a model you built |

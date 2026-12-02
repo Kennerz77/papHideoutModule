@@ -32,8 +32,10 @@ namespace PaPHideoutModule
         public static void BeforeShot(MuzzleManager muzzle)
         {
             Tint tint = Get(muzzle);
-            bool infused = PaPHideoutModulePlugin.RedMuzzleFlash && tint.Weapon != null && PaPRegistry.IsInfused(tint.Weapon.Id);
-            Color color = PaPHideoutModulePlugin.MuzzleFlashColor;
+            // A camo's own colour (PaPApi.SetShotColors) flashes in that colour, Pack-a-Punched or not
+            Color? own = tint.Weapon != null ? PaPApi.OwnShotColor(tint.Weapon) : null;
+            bool infused = PaPHideoutModulePlugin.RedMuzzleFlash && tint.Weapon != null && (own != null || PaPRegistry.IsInfused(tint.Weapon.Id));
+            Color color = own ?? PaPHideoutModulePlugin.MuzzleFlashColor;
 
             if (infused || tint.Tinted)
                 TintJet(muzzle, tint, infused, color);

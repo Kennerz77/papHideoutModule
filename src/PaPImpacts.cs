@@ -20,6 +20,8 @@ namespace PaPHideoutModule
     internal static class PaPImpacts
     {
         private static bool _infusedHit;
+        // This hit's colour: the 115 colour, or a rainbow gun's next colour (PaPApi.SetRainbowShots)
+        private static Color _hitColor = PaPHideoutModulePlugin.TracerColor;
 
         public static void Enable(Harmony harmony)
         {
@@ -54,7 +56,9 @@ namespace PaPHideoutModule
         {
             try
             {
-                _infusedHit = info?.Weapon != null && PaPRegistry.IsInfused(info.Weapon.Id) && !(info.HittedBallisticCollider is BodyPartCollider);
+                Color? own = PaPApi.OwnShotColor(info?.Weapon);
+                _infusedHit = info?.Weapon != null && (own != null || PaPRegistry.IsInfused(info.Weapon.Id)) && !(info.HittedBallisticCollider is BodyPartCollider);
+                _hitColor = own ?? PaPHideoutModulePlugin.TracerColor;
             }
             catch (Exception)
             {
@@ -100,7 +104,7 @@ namespace PaPHideoutModule
             if (!_infusedHit)
                 return;
             __state = __instance.LightColor;
-            __instance.LightColor = PaPHideoutModulePlugin.TracerColor;
+            __instance.LightColor = _hitColor;
         }
 
         private static void EffectPostfix(Effects.Effect __instance, Color? __state)
@@ -114,7 +118,7 @@ namespace PaPHideoutModule
         {
             Color c = original;
             float brightness = Mathf.Max(c.r, c.g, c.b);
-            Color hue = PaPHideoutModulePlugin.TracerColor;
+            Color hue = _hitColor;
             Color target = hue / Mathf.Max(hue.r, hue.g, hue.b, 0.001f) * Mathf.Max(brightness, 0.35f);
             Color tinted = Color.Lerp(c, target, ImpactTintAmount);
             tinted.a = c.a;
@@ -137,7 +141,7 @@ namespace PaPHideoutModule
                 ParticleSystem ps = System();
                 if (ps == null)
                     return;
-                Color hot = Color.Lerp(PaPHideoutModulePlugin.TracerColor, Color.white, 0.25f);
+                Color hot = Color.Lerp(_hitColor, Color.white, 0.25f);
                 int count = UnityEngine.Random.Range(MinCount, MaxCount + 1);
                 for (int i = 0; i < count; i++)
                 {
@@ -149,7 +153,7 @@ namespace PaPHideoutModule
                         velocity = dir * UnityEngine.Random.Range(1.5f, 5f),
                         startLifetime = UnityEngine.Random.Range(0.12f, 0.35f),
                         startSize = UnityEngine.Random.Range(0.008f, 0.016f),
-                        startColor = i % 3 == 0 ? hot : PaPHideoutModulePlugin.TracerColor,
+                        startColor = i % 3 == 0 ? hot : _hitColor,
                     }, 1);
                 }
             }

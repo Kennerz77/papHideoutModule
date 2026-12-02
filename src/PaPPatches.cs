@@ -582,7 +582,11 @@ namespace PaPHideoutModule
         {
             try
             {
-                if (!PaPHideoutModulePlugin.Tracers || shot?.Weapon == null || !Infused(shot.Weapon))
+                if (!PaPHideoutModulePlugin.Tracers || shot?.Weapon == null)
+                    return true;
+                // A camo's own colour (PaPApi.SetShotColors, a rainbow gun each shot the next): every bullet traced in it
+                Color? own = PaPApi.OwnShotColor(shot.Weapon);
+                if (own == null && !Infused(shot.Weapon))
                     return true;
 
                 List<Vector3> path = shot.PositionHistory;
@@ -595,7 +599,7 @@ namespace PaPHideoutModule
                 if (step < 0.001f || (path.Count == 2 && step < 100f))
                     return false;
 
-                __instance.Color = TracerColor;
+                __instance.Color = own.HasValue ? AsTracer(own.Value) : TracerColor;
                 __instance.CreateShotTracer(shot, from, to);
                 return false;
             }
@@ -608,6 +612,15 @@ namespace PaPHideoutModule
 
         private static Color _tracerColor;
         private static Color _tracerSetting = Color.clear;
+
+        // A colour as bright as the game's red tracers
+        private static Color AsTracer(Color c)
+        {
+            Color red = TaxonomyColor.tracerRed.ToColor();
+            Color t = c * (Mathf.Max(red.r, red.g, red.b) / Mathf.Max(c.r, c.g, c.b, 0.001f));
+            t.a = red.a;
+            return t;
+        }
 
         // As bright as the game's red tracers, in the configured hue
         private static Color TracerColor
@@ -712,8 +725,32 @@ namespace PaPHideoutModule
 
         /// <summary>A Pack-a-Punched M1911A1 with Mustang &amp; Sally on (and weapon bonuses on): it fires grenades.</summary>
         private static bool FiresGrenades(Item weapon) =>
-            weapon is Weapon && PaPHideoutModulePlugin.MustangAndSally.Value && PaPHideoutModulePlugin.Bonuses
-            && weapon.TemplateId.ToString() == M1911A1 && PaPRegistry.IsInfused(weapon.Id);
+            weapon is Weapon && (PaPHideoutModulePlugin.MustangAndSally.Value || SallyForced()) && PaPHideoutModulePlugin.Bonuses
+            && weapon.TemplateId.ToString() == M1911A1 && PaPRegistry.IsInfused(weapon.Id) && !SallyOff.Contains(weapon.Id.ToString());
+
+        /// <summary>
+        /// Pack-a-Punched M1911s switched to plain bullets by another mod (PaPApi.SetSallyOff: zombies lets the machine flip
+        /// one between Mustang &amp; Sally and a plain upgraded pistol, user 2026-11-27). Item ids, this session only.
+        /// </summary>
+        internal static readonly System.Collections.Generic.HashSet<string> SallyOff = new System.Collections.Generic.HashSet<string>();
+
+        internal static bool IsSally(Item weapon) => FiresGrenades(weapon);
+
+        /// <summary>Another mod's say that Mustang &amp; Sally is on whatever this mod's own (cheat) setting says
+        /// (PaPApi.SetSallyWhen: SPZombies, in its matches, as in the original).</summary>
+        internal static System.Func<bool> SallyWhen;
+
+        private static bool SallyForced()
+        {
+            try
+            {
+                return SallyWhen != null && SallyWhen();
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         // The magazine and chamber keep their .45 ACP; only the shot is built from a grenade round, so it flies with
         // the grenade's speed, weight and drag (the arc) and the game explodes it on impact (ShotDelegate looks for
@@ -810,7 +847,7 @@ namespace PaPHideoutModule
 
         // Bumped to retire cached pictures: "PaP8" the washed-out rocks of older builds; "PaP9"/"PLN4" (1.1.0) guns and
         // parts photographed with camo stuck on (a part's own copy of a painted material, which 1.0.0 couldn't undo)
-        private const int IconSalt = 0x50615044; // bumped: the camo rules changed (iron sights painted, 2026-11-07), so every picture is redone
+        private const int IconSalt = 0x50615045; // 2026-11-26: the default camo 2.5x finer on game guns (PaPCamo.GameGunTiling); // bumped: the camo rules changed (iron sights painted, 2026-11-07), so every picture is redone
         private const int PlainPartSalt = 0x504C4E34; // "PLN4"
 
         // Icons are cached by hash; anything that changes the camo on any part of the item must change the hash, or
