@@ -93,6 +93,27 @@ namespace PaPHideoutModule
             BoltArgsId = Shader.PropertyToID("_CamoBoltArgs"), GlowId = Shader.PropertyToID("_CamoGlow"), GlowColorId = Shader.PropertyToID("_CamoGlowColor"),
             GlowArgsId = Shader.PropertyToID("_CamoGlowArgs");
 
+        // The light probe at a part, as Unity's SH constants (the camo's ambient, pass 5)
+        private static readonly int[] ShIds =
+        {
+            Shader.PropertyToID("_CamoSHAr"), Shader.PropertyToID("_CamoSHAg"), Shader.PropertyToID("_CamoSHAb"),
+            Shader.PropertyToID("_CamoSHBr"), Shader.PropertyToID("_CamoSHBg"), Shader.PropertyToID("_CamoSHBb"), Shader.PropertyToID("_CamoSHC")
+        };
+
+        // The probe light at the part (the map's baked probes, or the scene's ambient where it has none) into the buffer:
+        // pass 5 lights the camo's own colour with it in place of the gun's ambient (user, 2026-12-07: "some other camos
+        // now look pitch black": the pass only took the gun's ambient away)
+        private static void ProbeLight(CommandBuffer b, Renderer r)
+        {
+            LightProbes.GetInterpolatedProbe(r.bounds.center, r, out SphericalHarmonicsL2 sh);
+            for (int ch = 0; ch < 3; ch++)
+            {
+                b.SetGlobalVector(ShIds[ch], new Vector4(sh[ch, 3], sh[ch, 1], sh[ch, 2], sh[ch, 0] - sh[ch, 6]));
+                b.SetGlobalVector(ShIds[ch + 3], new Vector4(sh[ch, 4], sh[ch, 5], sh[ch, 6] * 3f, sh[ch, 7]));
+            }
+            b.SetGlobalVector(ShIds[6], new Vector4(sh[0, 8], sh[1, 8], sh[2, 8], 1f));
+        }
+
         internal static readonly HashSet<PaPProjected> Live = new HashSet<PaPProjected>();
         private static readonly Dictionary<string, Look> ByName = new Dictionary<string, Look>();
         private static readonly Dictionary<Material, Look> ByMaterial = new Dictionary<Material, Look>();
@@ -165,8 +186,11 @@ namespace PaPHideoutModule
             if (RootBounds.Count > 200)
                 RootBounds.Clear();
             RootBounds[root] = (b, RootParts.Count);
+#if !RELEASE
+            // Dev builds only: a release match wrote ~100 of these (every gun seen, every time its size changed)
             if (!known || had.b != b)
                 PaPHideoutModulePlugin.Log.LogInfo($"[camo] gun {root.name} measured: middle {b.center.ToString("F3")}, size {b.size.ToString("F3")}, {RootParts.Count} part(s)");
+#endif
             return b;
         }
 
@@ -291,7 +315,9 @@ namespace PaPHideoutModule
                 buf = new CommandBuffer { name = "[PaP] Projected camos" };
                 cam.AddCommandBuffer(CameraEvent.BeforeLighting, buf);
                 Buffers[cam] = buf;
+#if !RELEASE
                 PaPHideoutModulePlugin.Log.LogInfo($"[camo] projected camos on camera {cam.name} (HDR {cam.allowHDR})");
+#endif
             }
             bool glassOk = _material.passCount >= 4;
             if (light == null && glassOk)
@@ -351,6 +377,18 @@ namespace PaPHideoutModule
                     {
                         buf.DrawRenderer(r, _material, sub, 1);
                         buf.DrawRenderer(r, _material, sub, 2);
+                    }
+                    // The gun's own share of the light buffer (its G-buffer pass already wrote ambient from its own
+                    // colour) swapped under the camo for the camo's colour in the probe's light, so pale parts stop
+                    // showing through it (user, 2026-12-07: "aug and deagle are more examples"). HDR only: an LDR light
+                    // buffer holds 2^-light, where this blend would brighten
+                    // Glass too since 2026-12-07 (its picture's colour; skipped, pale guns read white under it)
+                    if (cam.allowHDR && _material.passCount >= 6)
+                    {
+                        buf.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                        ProbeLight(buf, r);
+                        buf.DrawRenderer(r, _material, sub, 5);
+                        buf.SetRenderTarget(Targets, BuiltinRenderTextureType.CameraTarget);
                     }
                     if (g != null && light != null)
                     {
@@ -590,7 +628,9 @@ namespace PaPHideoutModule
                 }
                 Object.Destroy(read);
                 m = (float)(sum / 256.0);
+#if !RELEASE
                 PaPHideoutModulePlugin.Log.LogInfo($"[camo] {t.name}: average brightness {m:0.00} (raid scale {(m > RaidTarget ? Mathf.Clamp(RaidTarget / m, 0.35f, 1f) : 1f):0.00})");
+#endif
             }
             catch (System.Exception e)
             {

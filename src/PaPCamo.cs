@@ -143,7 +143,7 @@ namespace PaPHideoutModule
             for (; item != null && seen.Add(item) && seen.Count < 32; item = item.CurrentAddress?.Container?.ParentItem)
             {
                 if (item is Weapon && PaPRegistry.IsInfused(item.Id))
-                    return !IsHeld(item) && !Excluded.Contains(item.TemplateId.ToString());
+                    return !IsHeld(item) && !Excluded.Contains(item.TemplateId.ToString()) && !PaPOtherCamos.Covers(item);
             }
             return false;
         }
@@ -242,7 +242,7 @@ namespace PaPHideoutModule
             if (d == null || d.Length < 9)
                 return false;
             // Upgraded: the upgrade's own look, unless they keep their camo
-            if (OnInfusedGun(gun) && !(bool)d[7])
+            if (OnInfusedGun(gun) && (PaPHideoutModulePlugin.CamoOverrides || !(bool)d[7]))
                 return false;
             bool origins = (bool)d[0];
             if (OwnCamoLogged.Add(go.GetInstanceID()))
@@ -1426,15 +1426,21 @@ namespace PaPHideoutModule
 
         private static int Note(Material mat, int kind)
         {
+#if !RELEASE
+            // Dev builds only: release logs stay quiet (one line per painted material was ~20 lines a match)
             if (Logged.Add(mat.name + "#" + kind))
                 PaPHideoutModulePlugin.Log.LogInfo($"[camo] painted: {mat.name} (look {kind})");
+#endif
             return kind;
         }
 
         private static int Skip(Material mat, string why)
         {
+#if !RELEASE
+            // Dev builds only: one line per plain material was ~55 lines a match in release (2026-12-17)
             if (Logged.Add(mat.name + why))
                 PaPHideoutModulePlugin.Log.LogInfo($"[camo] left plain: {mat.name} ({why})");
+#endif
             return -1;
         }
 

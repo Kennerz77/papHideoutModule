@@ -35,6 +35,9 @@ Shader "PaP/ProjectedCamoN"
             float _UseMask;
             float4 _CamoAnim;     // drift x, y (tiles a second), hue turns a second, a second layer's strength
             float4 _CamoOffset;   // the gun's middle in the root's space: the pattern's middle sits there
+            // The light probe at the part (PaPProjector: LightProbes.GetInterpolatedProbe), as Unity's seven SH
+            // constants: the ambient the camo's own colour takes under it (pass 5)
+            float4 _CamoSHAr, _CamoSHAg, _CamoSHAb, _CamoSHBr, _CamoSHBg, _CamoSHBb, _CamoSHC;
 
             // Glass (user, 2026-11-28: "storm, dr ks prototype, solar, vines should all look like they are within a
             // crystaline gun or glass"): the picture lies under a clear surface, two layers at different depths drifting
@@ -63,6 +66,7 @@ Shader "PaP/ProjectedCamoN"
                 float3 n : TEXCOORD1;
                 float2 uv : TEXCOORD2;
                 float3 v : TEXCOORD3;   // from the camera to the point, in the root's space (tiles): the glass's depth
+                float3 wv : TEXCOORD4;  // from the camera to the point, in the world: Spandex's world-fixed light
             };
 
             struct fout
@@ -86,6 +90,7 @@ Shader "PaP/ProjectedCamoN"
                 float3 cam = _CamoUseRel > 0.5 ? mul(_CamoRel, mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1))).xyz
                     : mul(_CamoRoot, float4(_WorldSpaceCameraPos, 1)).xyz;
                 o.v = (rp - cam) / max(_CamoSize, 0.001);
+                o.wv = world.xyz - _WorldSpaceCameraPos;
                 return o;
             }
 
@@ -136,7 +141,8 @@ Shader "PaP/ProjectedCamoN"
                 return normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
             }
 
-            fout fragGlass(v2f i, float3 n, float3 w, float3 p)
+            // The glass's picture (its two layers inside, tinted), as pass 0 writes it; sn its cut surface's normal
+            float3 glassBody(v2f i, float3 n, float3 w, float3 p, out float3 sn)
             {
                 float t = _CamoClock;
                 float3 V = normalize(i.v);
@@ -144,7 +150,8 @@ Shader "PaP/ProjectedCamoN"
                 // A cut surface (the camo's relief, when it has one: Dr. K's Prototype's facets, Spandex's knit; user
                 // 2026-11-28 "not much of a crystal look"): each facet catches the light its own way and bends the picture
                 // under it a little, as cut crystal does
-                float3 sn = n, bend = 0;
+                float3 bend = 0;
+                sn = n;
                 if (_CamoNormalStrength > 0)
                 {
                     sn = normalize(lerp(n, reliefNormal(n, w, p), saturate(_CamoNormalStrength)));
@@ -159,6 +166,13 @@ Shader "PaP/ProjectedCamoN"
                 body *= _CamoTint.rgb * 0.85;
                 if (_CamoSat > 0)
                     body = saturate(lerp(dot(body, float3(0.299, 0.587, 0.114)), body, _CamoSat));
+                return body;
+            }
+
+            fout fragGlass(v2f i, float3 n, float3 w, float3 p)
+            {
+                float3 sn;
+                float3 body = glassBody(i, n, w, p, sn);
                 float a = cover(i);
                 fout o;
                 o.albedo = float4(body, a);
@@ -173,7 +187,7 @@ Shader "PaP/ProjectedCamoN"
             // the gun around like certain light catches the glitter"): each speck (r) a tiny mirror tilted its own way
             // (from its b), lit only while it faces back at the camera, a light by the eye: turning the gun swaps which
             // specks shine. -rate is how sharp (a few hundred: a few degrees of turn)
-            float3 bolts(float3 p, float3 n, float3 w, float3 V, float t)
+            float3 bolts(float3 p, float3 n, float3 w, float3 V, float3 WV, float t)
             {
                 if (_CamoBoltColor.a <= 0)
                     return 0;
@@ -203,6 +217,13 @@ Shader "PaP/ProjectedCamoN"
                     // is dark, above it bright (user, 2026-11-29: "dont make the spandex skin have forced flashing dots only
                     // light catching ones"; the twinkle over time that pulsed every speck held still is gone)
                     float glint = pow(saturate(dot(ns, -V)), -_CamoBoltArgs.x);
+                    // And a light fixed in the world, high up (a lamp overhead): looking round in first person turns the
+                    // gun with the view, so the light by the eye never moved against it and the specks only changed on
+                    // inspect (user, 2026-12-07: "the spandex camo doesnt twinkle as i look around only if i move the gun
+                    // around"). Against a world light, turning the view turns every speck's mirror and swaps which catch it
+                    float3 nw = worldNormal(ns);
+                    float3 H = normalize(normalize(float3(0.25, 1, 0.35)) - normalize(WV));
+                    glint = max(glint, pow(saturate(dot(nw, H)), -_CamoBoltArgs.x));
                     glint = saturate((glint - 0.25) / 0.75) * 1.6;
                     return e.r * glint * _CamoBoltColor.rgb * _CamoBoltColor.a * 2;
                 }
@@ -253,7 +274,7 @@ Shader "PaP/ProjectedCamoN"
                     float3 gp = (p + V * _CamoGlowArgs.z) * _CamoGlowArgs.w + float3(_CamoGlowArgs.x, _CamoGlowArgs.y, _CamoGlowArgs.x * 0.7) * t;
                     e += tri(_CamoGlow, gp, w).rgb * _CamoGlowColor.rgb * _CamoGlowColor.a;
                 }
-                e += bolts(p, n, w, V, t);
+                e += bolts(p, n, w, V, i.wv, t);
                 float rim = pow(1 - saturate(abs(dot(n, V))), 4);
                 e += rim * 0.035;
                 // Never far past white: the game's bloom smeared brighter flashes into a blinding blur round them (user,
@@ -268,12 +289,9 @@ Shader "PaP/ProjectedCamoN"
                 return float4(exp2(-fragEmit(i).rgb), 1);
             }
 
-            fout frag(v2f i)
+            // The camo's colour (after its metal's darkening) and specular, as pass 0 writes them
+            float3 camoColour(float3 w, float3 p, out float3 spec)
             {
-                float3 n, w, p;
-                place(i, n, w, p);
-                if (_CamoGlass > 0.5)
-                    return fragGlass(i, n, w, p);
                 float t = _Time.y;
                 float3 drift = float3(_CamoAnim.x, _CamoAnim.y, _CamoAnim.x * 0.7) * t;
                 float4 c = tri(_CamoTex, p + drift, w);
@@ -286,8 +304,7 @@ Shader "PaP/ProjectedCamoN"
                 if (_CamoSat > 0)
                     c.rgb = saturate(lerp(dot(c.rgb, float3(0.299, 0.587, 0.114)), c.rgb, _CamoSat));
                 float s = tri(_CamoSpec, p, w).r;
-                float a = cover(i);
-                float3 spec = s * _CamoSpecTint.rgb;
+                spec = s * _CamoSpecTint.rgb;
                 if (_CamoGlossStrength > 0)
                 {
                     // Metal (the surface map's g): its colour goes into the specular, the diffuse darkens (not to black:
@@ -296,6 +313,18 @@ Shader "PaP/ProjectedCamoN"
                     spec = lerp(spec, c.rgb * (0.55 + 0.45 * s), metal);
                     c.rgb *= 1 - 0.6 * metal;
                 }
+                return c.rgb;
+            }
+
+            fout frag(v2f i)
+            {
+                float3 n, w, p;
+                place(i, n, w, p);
+                if (_CamoGlass > 0.5)
+                    return fragGlass(i, n, w, p);
+                float3 spec;
+                float4 c = float4(camoColour(w, p, spec), 1);
+                float a = cover(i);
                 fout o;
                 o.albedo = float4(c.rgb, a);
                 // Shine (PaPApi.SetCamoRaidLook: in a raid's dull light Etching's gold and Patricks' coins read matte)
@@ -312,6 +341,37 @@ Shader "PaP/ProjectedCamoN"
                     o.normal = float4(wn * 0.5 + 0.5, saturate(a * _CamoNormalStrength));
                 }
                 return o;
+            }
+
+            // The probe's ambient in a direction (ShadeSH9's sum), to the game's gamma as its shaders write it
+            float3 camoAmbient(float3 wn)
+            {
+                float4 n4 = float4(wn, 1);
+                float3 res = float3(dot(_CamoSHAr, n4), dot(_CamoSHAg, n4), dot(_CamoSHAb, n4));
+                float4 vB = wn.xyzz * wn.yzzx;
+                res += float3(dot(_CamoSHBr, vB), dot(_CamoSHBg, vB), dot(_CamoSHBb, vB));
+                res += _CamoSHC.rgb * (wn.x * wn.x - wn.y * wn.y);
+                res = max(res, 0);
+                return max(1.055 * pow(res, 0.416667) - 0.055, 0);
+            }
+
+            // Pass 5, into the light buffer before the lighting: the gun's own share of it (the ambient and emission its
+            // G-buffer pass already wrote from its own colour) swapped under the camo, by the coverage, for the camo's
+            // colour in the same probe light, so the lighting shows the camo and not the gun beneath it (user, 2026-12-07:
+            // "aug and deagle are more examples, you can see the top layering of the deagle"). Only taking the gun's
+            // away left a camo with no ambient at all: pitch black away from the lamps (user, 2026-12-07: "some other
+            // camos now look pitch black")
+            // Glass too (user, 2026-12-07: "the glass camos ... still have this whiteness to them"): skipped, the gun's
+            // own pale steel ambient stayed under the see-through picture and washed it white on the M16, M1911, MP5
+            // (the MP7's black polymer added little, so it looked right)
+            float4 fragShade(v2f i) : SV_Target
+            {
+                float3 n, w, p;
+                place(i, n, w, p);
+                float3 spec, sn;
+                float3 c = _CamoGlass > 0.5 ? glassBody(i, n, w, p, sn) : camoColour(w, p, spec);
+                float a = cover(i);
+                return float4(c * camoAmbient(worldNormal(n)) * a, a);
             }
 
             // The smoothness (GBuffer1's alpha) can't blend on the colour pass (its alpha is the coverage), so two passes
@@ -425,6 +485,24 @@ Shader "PaP/ProjectedCamoN"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment fragEmitLdr
+            #pragma target 3.0
+            ENDCG
+        }
+
+        // Pass 5: the light buffer's ambient swapped under the camo for the camo's own (HDR cameras: PaPProjector draws
+        // it just after pass 0)
+        Pass
+        {
+            ZWrite Off
+            ZTest LEqual
+            Cull Back
+            Offset -1, -1
+            Blend One OneMinusSrcAlpha
+            ColorMask RGB
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragShade
             #pragma target 3.0
             ENDCG
         }

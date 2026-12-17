@@ -32,7 +32,7 @@ namespace PaPHideoutModule
     {
         public const string PluginGuid = "com.kennerz.paphideoutmodule";
         public const string PluginName = "Kenner-PaPHideoutModule"; // Forge rule: "Username-ModName"
-        public const string PluginVersion = "2.3.0";
+        public const string PluginVersion = "2.4.0";
 
         private const string InstanceName = "PaP_Machine (PaPHideoutModule)";
         // Looks and sound only (F12): no weapon bonuses, so it costs (and adds to a gun's price) far less
@@ -186,7 +186,7 @@ namespace PaPHideoutModule
         private void Awake()
         {
             // Release builds: F12 shows players only their own settings
-            ReleaseMenu.Install(this, d => d.Section != "4. Debug");
+            ReleaseMenu.Install(this, d => d.Section != "4. Debug" || d.Key == CamoOverridesKey);
             Log = Logger;
             _instanceRef = this;
             PaPAssets.BundlePath = Path.Combine(Path.GetDirectoryName(Info.Location), PaPAssets.BundleFileName);
@@ -202,6 +202,18 @@ namespace PaPHideoutModule
             StartCoroutine(PaPAssets.PreloadAsync());
             Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
         }
+
+        private const string CamoOverridesKey = "PaP camos override all other camos";
+        private static ConfigEntry<bool> _camoOverrides;
+
+        /// <summary>The Pack-a-Punch look wins over any camo the player chose for the gun.</summary>
+        internal static bool CamoOverrides => _camoOverrides != null && _camoOverrides.Value;
+
+        /// <summary>Which look a gun shows may have changed: its models and pictures are done again.</summary>
+        internal static void RefreshLooks() => RefreshInfusedVisuals();
+
+        // Every plugin is loaded by now
+        private void Start() => PaPOtherCamos.Find();
 
         private void BindConfig()
         {
@@ -245,6 +257,14 @@ namespace PaPHideoutModule
                 "(no jingle or hum).");
 
             const string debug = "4. Debug";
+            _camoOverrides = Config.Bind(debug, CamoOverridesKey, false,
+                "On: a Pack-a-Punched gun always shows the Pack-a-Punch camo, even if you gave it another camo (Dr. K's Weapon Camos, or a " +
+                "mastery or prestige camo in Zombies). Off: your own camo stays on.");
+            _camoOverrides.SettingChanged += (_, __) =>
+            {
+                PaPOtherCamos.Tell();
+                RefreshLooks();
+            };
             Config.Bind(debug, "Restart 115 Riddles", false, new ConfigDescription(
                 "Starts Mechanic's quest over (for rocks that got lost, or a quest finished before the rocks were mailed back). " +
                 "Only while the Pack-a-Punch isn't built. Any rocks you hold are taken back, and Mechanic offers the job again.", null,
